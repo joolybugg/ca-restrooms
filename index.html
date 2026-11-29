@@ -51,7 +51,7 @@ function popup(p) {
     Hours: ${esc(p.opening_hours) || 'unknown'}<br>
     Wheelchair ${yn(p.wheelchair)} · Unisex ${yn(p.unisex)} · Free ${p.fee === 'no' ? '✅' : p.fee === 'yes' ? '❌' : '—'}
     · Changing table ${yn(p.changing_table)}<br>
-    <small>Source: ${esc(p.sources_merged)} · ${esc(p.rid)}</small>
+    <small>Source: ${esc(p.sources_merged)} · ${esc(p.rid)}</small><br>${p.source === 'osm' ? `<a href="https://www.openstreetmap.org/${esc(p.source_id)}" target="_blank">Edit on OpenStreetMap</a> · ` : ''}<a href="https://github.com/joolybugg/ca-restrooms/issues/new?template=restroom-report.yml&rid=${encodeURIComponent(p.rid)}&location=${encodeURIComponent(p.name || p.address || '')}" target="_blank">Report a problem</a>
   </div>`;
 }
 
