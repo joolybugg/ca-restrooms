@@ -18,6 +18,7 @@ Requirements (Ubuntu 24.04):
 Usage:
     python build_ca_restrooms.py               # uses cached OSM pull if present
     python build_ca_restrooms.py --refresh     # force a fresh Overpass pull
+    python build_ca_restrooms.py --geocode 500 # also fill up to 500 missing addresses
 
 Licensing note: OSM data is ODbL (share-alike). If you publish a database that
 combines OSM with other data, the combined database must be released under ODbL,
@@ -48,9 +49,16 @@ MATCH_DISTANCE_M = 40
 
 SCHEMA = [
     "rid", "name", "access", "fee", "wheelchair", "unisex", "changing_table",
-    "opening_hours", "operator", "address", "city", "status",
+    "opening_hours", "operator", "address", "city", "address_source", "status",
     "source", "source_id", "sources_merged", "last_verified",
 ]
+
+# Reverse geocoding (fills missing addresses from coordinates via OSM Nominatim).
+# Nominatim's usage policy: max 1 request/second and an identifying User-Agent.
+# Results are cached in a committed file so each location is only looked up once.
+NOMINATIM_URL = "https://nominatim.openstreetmap.org/reverse"
+GEOCODE_CACHE = Path("sources/geocode_cache.csv")
+USER_AGENT = "ca-restrooms/0.2 (https://github.com/joolybugg/ca-restrooms)"
 
 # Extra datasets you download yourself. Add one dict per file.
 #   path:    local file (.geojson, .gpkg, .shp, or .csv with lat/lon columns)
@@ -139,6 +147,7 @@ def normalize_osm(raw: dict) -> gpd.GeoDataFrame:
             "operator": t.get("operator"),
             "address": street,
             "city": t.get("addr:city"),
+            "address_source": "osm" if street else None,
             "status": "disused" if "disused:amenity" in t else "open",
             "source": "osm",
             "source_id": f"{el['type']}/{el['id']}",
@@ -171,6 +180,7 @@ def load_extra(cfg: dict) -> gpd.GeoDataFrame:
     out["source_id"] = [f"{cfg['source']}/{i}" for i in range(len(out))]
     out["sources_merged"] = cfg["source"]
     out["status"] = out["status"].fillna("open")
+    out["address_source"] = out["address"].map(lambda a: cfg["source"] if isinstance(a, str) and a.strip() else None)
     print(f"Loaded {len(out):,} records from {path}")
     return out
 
@@ -211,11 +221,82 @@ def conflate(base: gpd.GeoDataFrame, extra: gpd.GeoDataFrame) -> gpd.GeoDataFram
     return gpd.GeoDataFrame(combined, geometry="geometry", crs=CA_ALBERS).to_crs(WGS84)
 
 
+# --------------------------------------------------------------------------- reverse geocoding
+
+def _cache_key(lat: float, lon: float) -> str:
+    return f"{lat:.5f},{lon:.5f}"  # ~1 m precision
+
+
+def _load_cache() -> dict[str, dict]:
+    if not GEOCODE_CACHE.exists():
+        return {}
+    df = pd.read_csv(GEOCODE_CACHE, dtype=str).fillna("")
+    return {r["key"]: {"address": r["address"], "city": r["city"]} for _, r in df.iterrows()}
+
+
+def _save_cache(cache: dict[str, dict]) -> None:
+    GEOCODE_CACHE.parent.mkdir(exist_ok=True)
+    rows = [{"key": k, **v} for k, v in sorted(cache.items())]
+    pd.DataFrame(rows, columns=["key", "address", "city"]).to_csv(GEOCODE_CACHE, index=False)
+
+
+def _reverse_geocode(lat: float, lon: float) -> dict:
+    r = requests.get(NOMINATIM_URL, timeout=30, headers={"User-Agent": USER_AGENT}, params={
+        "lat": lat, "lon": lon, "format": "jsonv2", "zoom": 18, "addressdetails": 1,
+    })
+    r.raise_for_status()
+    a = r.json().get("address", {})
+    street = " ".join(filter(None, [a.get("house_number"), a.get("road") or a.get("pedestrian") or a.get("footway")]))
+    city = a.get("city") or a.get("town") or a.get("village") or a.get("hamlet") or a.get("county") or ""
+    return {"address": street, "city": city}
+
+
+def fill_addresses(gdf: gpd.GeoDataFrame, max_lookups: int) -> gpd.GeoDataFrame:
+    """Fill blank address/city from coordinates. Uses the cache first; makes at most
+    max_lookups new Nominatim requests (1/sec). Remaining gaps get filled on later runs."""
+    cache = _load_cache()
+    need = gdf.index[gdf["address"].isna() | gdf["city"].isna()]
+    looked_up = from_cache = 0
+    try:
+        for i in need:
+            pt = gdf.at[i, "geometry"]
+            key = _cache_key(pt.y, pt.x)
+            if key not in cache:
+                if looked_up >= max_lookups:
+                    continue
+                try:
+                    cache[key] = _reverse_geocode(pt.y, pt.x)
+                except requests.RequestException as e:
+                    print(f"  geocode failed for {key}: {e}")
+                    time.sleep(5)
+                    continue
+                looked_up += 1
+                time.sleep(1.1)
+                if looked_up % 200 == 0:
+                    print(f"  {looked_up:,} lookups...")
+                    _save_cache(cache)
+            else:
+                from_cache += 1
+            hit = cache[key]
+            if pd.isna(gdf.at[i, "address"]) and hit["address"]:
+                gdf.at[i, "address"] = hit["address"]
+                gdf.at[i, "address_source"] = "reverse_geocoded"
+            if pd.isna(gdf.at[i, "city"]) and hit["city"]:
+                gdf.at[i, "city"] = hit["city"]
+    finally:
+        _save_cache(cache)
+    remaining = sum(1 for i in need if _cache_key(gdf.at[i, "geometry"].y, gdf.at[i, "geometry"].x) not in cache)
+    print(f"Geocoding: {looked_up:,} new lookups, {from_cache:,} from cache, {remaining:,} still pending")
+    return gdf
+
+
 # --------------------------------------------------------------------------- main
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--refresh", action="store_true", help="re-pull OSM data instead of using cache")
+    ap.add_argument("--geocode", type=int, default=0, metavar="N",
+                    help="fill missing addresses, making up to N new Nominatim lookups (~1/sec)")
     args = ap.parse_args()
 
     gdf = normalize_osm(fetch_osm(args.refresh))
@@ -223,6 +304,10 @@ def main() -> None:
 
     for cfg in EXTRA_SOURCES:
         gdf = conflate(gdf, load_extra(cfg))
+
+    gdf = gdf.reset_index(drop=True)
+    if args.geocode or GEOCODE_CACHE.exists():
+        gdf = fill_addresses(gdf, args.geocode)
 
     gdf["rid"] = [f"CA-{i:06d}" for i in range(1, len(gdf) + 1)]
     gdf["build_date"] = date.today().isoformat()

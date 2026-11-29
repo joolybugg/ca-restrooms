@@ -44,10 +44,11 @@ let features = [];
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const yn = v => v === 'yes' ? '✅' : v === 'no' ? '❌' : v === 'limited' ? '⚠️' : '—';
 
-function popup(p) {
+function popup(p, lat, lon) {
   return `<div class="popup">
     <b>${esc(p.name) || 'Public restroom'}</b><br>
-    ${p.address ? esc(p.address) + '<br>' : ''}${p.city ? esc(p.city) + '<br>' : ''}
+    ${[p.address, p.city].filter(Boolean).map(esc).join(', ') || 'Address not available'}${p.address_source === 'reverse_geocoded' ? ' <small>(approx.)</small>' : ''}<br>
+    📍 ${lat.toFixed(5)}, ${lon.toFixed(5)} · <a href="https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}" target="_blank">Directions</a><br>
     Hours: ${esc(p.opening_hours) || 'unknown'}<br>
     Wheelchair ${yn(p.wheelchair)} · Unisex ${yn(p.unisex)} · Free ${p.fee === 'no' ? '✅' : p.fee === 'yes' ? '❌' : '—'}
     · Changing table ${yn(p.changing_table)}<br>
@@ -72,7 +73,7 @@ function render() {
   });
   cluster.addLayers(shown.map(f => {
     const [lon, lat] = f.geometry.coordinates;
-    return L.marker([lat, lon]).bindPopup(popup(f.properties));
+    return L.marker([lat, lon]).bindPopup(popup(f.properties, lat, lon));
   }));
   document.getElementById('count').textContent = `${shown.length.toLocaleString()} restrooms`;
 }
