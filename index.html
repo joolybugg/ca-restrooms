@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>California Public Restrooms</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+    #map { height: 100%; }
+    .panel { position: absolute; top: 10px; right: 10px; z-index: 1000; background: #fff;
+             padding: 10px 12px; border-radius: 8px; box-shadow: 0 1px 6px rgba(0,0,0,.25); font-size: 14px; }
+    .panel label { display: block; margin: 3px 0; }
+    .popup b { font-size: 15px; }
+    .popup small { color: #666; }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <strong>Filter</strong>
+  <label><input type="checkbox" id="f-wheelchair"> Wheelchair accessible</label>
+  <label><input type="checkbox" id="f-unisex"> Unisex</label>
+  <label><input type="checkbox" id="f-free"> Free</label>
+  <label><input type="checkbox" id="f-changing"> Changing table</label>
+  <div id="count"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script>
+const map = L.map('map').setView([37.2, -119.5], 6);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+}).addTo(map);
+
+const cluster = L.markerClusterGroup();
+map.addLayer(cluster);
+let features = [];
+
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const yn = v => v === 'yes' ? '✅' : v === 'no' ? '❌' : v === 'limited' ? '⚠️' : '—';
+
+function popup(p) {
+  return `<div class="popup">
+    <b>${esc(p.name) || 'Public restroom'}</b><br>
+    ${p.address ? esc(p.address) + '<br>' : ''}${p.city ? esc(p.city) + '<br>' : ''}
+    Hours: ${esc(p.opening_hours) || 'unknown'}<br>
+    Wheelchair ${yn(p.wheelchair)} · Unisex ${yn(p.unisex)} · Free ${p.fee === 'no' ? '✅' : p.fee === 'yes' ? '❌' : '—'}
+    · Changing table ${yn(p.changing_table)}<br>
+    <small>Source: ${esc(p.sources_merged)} · ${esc(p.rid)}</small>
+  </div>`;
+}
+
+function render() {
+  const need = {
+    wheelchair: document.getElementById('f-wheelchair').checked,
+    unisex: document.getElementById('f-unisex').checked,
+    free: document.getElementById('f-free').checked,
+    changing: document.getElementById('f-changing').checked,
+  };
+  cluster.clearLayers();
+  const shown = features.filter(f => {
+    const p = f.properties;
+    return (!need.wheelchair || p.wheelchair === 'yes') &&
+           (!need.unisex || p.unisex === 'yes') &&
+           (!need.free || p.fee === 'no') &&
+           (!need.changing || p.changing_table === 'yes');
+  });
+  cluster.addLayers(shown.map(f => {
+    const [lon, lat] = f.geometry.coordinates;
+    return L.marker([lat, lon]).bindPopup(popup(f.properties));
+  }));
+  document.getElementById('count').textContent = `${shown.length.toLocaleString()} restrooms`;
+}
+
+fetch('data/ca_restrooms.geojson')
+  .then(r => r.json())
+  .then(gj => { features = gj.features; render(); })
+  .catch(e => { document.getElementById('count').textContent = 'Could not load data: ' + e; });
+
+document.querySelectorAll('.panel input').forEach(el => el.addEventListener('change', render));
+</script>
+</body>
+</html>
